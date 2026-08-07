@@ -407,3 +407,354 @@ The application now follows a layered authentication model:
 
 This defense-in-depth architecture significantly reduces the application's attack surface while protecting costly ingestion and inference endpoints from unauthorized access.
 
+---
+# Challenge 4: Reliability and Scalability Risks — FIXED
+
+**Commit:**
+
+- [1522bdb59b951c94e694d51badf4dd703e542ee2](https://github.com/Harsh151200/enterprise-rag-system/pull/13/commits/1522bdb59b951c94e694d51badf4dd703e542ee2)
+
+---
+
+## What We Did
+
+### 1. Implemented Database Connection Pooling
+
+We introduced `psycopg2.pool.ThreadedConnectionPool` in a new file:
+
+```text
+storage/db_pool.py
+```
+
+We then refactored:
+
+```text
+storage/analytics.py
+storage/retriever.py
+```
+
+to use `try...finally` blocks so that database connections are safely checked out from the pool and returned after each operation.
+
+### 2. Implemented Lazy Loading for the Embedding Model
+
+We applied Python's `@property` lazy-loading pattern in:
+
+```text
+components/embedding_provider.py
+```
+
+The embedding model is now initialized only when the first inference request actually requires it.
+
+---
+
+## Why We Did It
+
+### Prevent Database Exhaustion
+
+Previously, the system opened a new database connection using:
+
+```python
+psycopg2.connect()
+```
+
+for every request.
+
+Under heavy traffic, this could exhaust the PostgreSQL connection limit and cause database requests to fail.
+
+Connection pooling solves this by maintaining a controlled pool of reusable connections.
+
+### Reduce Cold-Start Latency
+
+Previously, the heavy PyTorch and SentenceTransformer models were loaded synchronously during module import.
+
+This resulted in:
+
+- Slow server startup.
+- Increased cold-start latency.
+- High memory pressure during application initialization.
+- Unnecessary resource allocation before the model was actually needed.
+
+Lazy loading defers model initialization until the first inference request.
+
+---
+
+## Just-In-Time (JIT) Concepts
+
+### Lazy Initialization (Deferred Loading)
+
+**Lazy initialization** is the practice of delaying the creation of an object or calculation of a value until the exact moment it is first needed.
+
+Benefits:
+
+- Faster application startup.
+- Reduced initial memory usage.
+- Avoids unnecessary resource allocation.
+- Reduces cold-start latency.
+
+### Connection Pooling
+
+**Connection pooling** maintains a warm pool of reusable database connections.
+
+Instead of creating a new database connection for every HTTP request, the application:
+
+1. Checks out an available connection from the pool.
+2. Executes the database operation.
+3. Returns the connection to the pool.
+4. Uses `finally` to ensure the connection is returned even if an error occurs.
+
+Benefits:
+
+- Prevents database connection exhaustion.
+- Limits the maximum number of active connections.
+- Reduces connection establishment overhead.
+- Improves performance under concurrent load.
+
+---
+
+# Challenge 5: Quality Assurance Deficit
+
+**Commits:**
+
+- [d83b467a2ee82ad02c15c182b0362d1651194b03](https://github.com/Harsh151200/enterprise-rag-system/pull/13/commits/d83b467a2ee82ad02c15c182b0362d1651194b03)
+- [2ad6e4d1df7526a6a928d676c2824d7f8e3161c2](https://github.com/Harsh151200/enterprise-rag-system/pull/13/commits/2ad6e4d1df7526a6a928d676c2824d7f8e3161c2)
+
+---
+
+## Overview
+
+This challenge addressed the repository's lack of automated testing and Continuous Integration (CI) workflows.
+
+Without automated tests, the system was vulnerable to **silent regressions**, where previously working functionality could break without being detected.
+
+---
+
+## What We Did
+
+### 1. Pytest Test Suites
+
+We authored automated test suites for critical application boundaries, with a focus on:
+
+- Configuration loading.
+- API key authentication.
+- Authentication failure scenarios.
+- Protected API behavior.
+
+### 2. Continuous Integration Pipeline
+
+We created a GitHub Actions workflow:
+
+```text
+.github/workflows/ci.yml
+```
+
+The CI pipeline uses a temporary **pgvector PostgreSQL service container** to provide the database dependency required during testing.
+
+The pipeline automatically runs tests on:
+
+- Every pull request.
+- Every push to the repository.
+
+---
+
+## Why We Did It
+
+The repository previously lacked automated testing, creating a significant risk of regressions.
+
+The new CI pipeline acts as an automated quality gate that helps prevent broken code from reaching production.
+
+### CI Workflow
+
+```text
+Developer Push / Pull Request
+             │
+             ▼
+      GitHub Actions CI
+             │
+             ▼
+   Start pgvector Database
+             │
+             ▼
+         Run Pytest
+             │
+        ┌────┴────┐
+        │         │
+      PASS       FAIL
+        │         │
+        ▼         ▼
+   Continue    Fix Issues
+```
+
+---
+
+# Challenge 6: Operational Governance Gaps
+
+**Commit:**
+
+- [4d3ffefbcfa587c0c0eb114da5220233da558705](https://github.com/Harsh151200/enterprise-rag-system/pull/13/commits/4d3ffefbcfa587c0c0eb114da5220233da558705)
+
+---
+
+## Overview
+
+This challenge focused on creating safe operational boundaries for the ingestion engine and standardizing deployment procedures so that anyone on the team can operate the system safely.
+
+---
+
+## What We Did
+
+### 1. Ingestion Guardrails
+
+We implemented multiple protections around web content ingestion:
+
+- Strict **10 MB payload size limit**.
+- HTTP streaming using `stream=True` in the web crawler.
+- MIME-type enforcement using the `Content-Type` HTTP header.
+- Prevention of oversized files from being fully loaded into memory before validation.
+
+### 2. Documentation
+
+We created a comprehensive operational runbook:
+
+```text
+RUNBOOK.md
+```
+
+The runbook documents:
+
+- System architecture.
+- Environment configuration.
+- Local development.
+- Staging deployment.
+- Staging testing.
+- Production deployment.
+- Secure Cloud SQL proxy tunnel migrations.
+- Production database management.
+- Security procedures.
+- Operational workflows.
+
+---
+
+## Why We Did It
+
+### Prevent Cloud Run Out-of-Memory (OOM) Failures
+
+Web scraping large binary files or unchunked responses could consume excessive memory.
+
+The Cloud Run container has a **2 GiB memory limit**. Downloading oversized files directly into memory could therefore cause the container to exceed its memory allocation and trigger an **Out-of-Memory (OOM)** kill.
+
+The ingestion guardrails reduce this risk by validating and limiting content before allowing it into the processing pipeline.
+
+### Eliminate Tribal Knowledge
+
+Previously, critical operational procedures depended on undocumented team knowledge.
+
+The new `RUNBOOK.md` provides standardized instructions for:
+
+- Development setup.
+- Environment configuration.
+- Deployment.
+- Environment promotion.
+- Database migrations.
+- Secure proxy-based database access.
+- Production operations.
+
+This allows team members to operate the platform consistently without relying on individual tribal knowledge.
+
+---
+
+# Just-In-Time (JIT) Concepts
+
+## HTTP Streaming
+
+**HTTP streaming** keeps the HTTP connection open while allowing the application to inspect response metadata before downloading the entire response body into memory.
+
+This allows the crawler to validate information such as:
+
+- `Content-Length`
+- `Content-Type`
+- HTTP status codes
+
+before processing potentially large payloads.
+
+For example:
+
+```python
+response = requests.get(url, stream=True)
+```
+
+Using `stream=True` prevents the entire response from being immediately loaded into RAM.
+
+---
+
+## MIME Type Enforcement
+
+**MIME type enforcement** uses the server-provided `Content-Type` HTTP header to determine the type of content being returned.
+
+For example:
+
+```text
+Content-Type: application/pdf
+```
+
+This is safer than relying solely on a URL extension such as:
+
+```text
+https://example.com/document.pdf
+```
+
+URL extensions can be spoofed or misleading.
+
+The ingestion pipeline therefore validates the server-provided MIME type before parsing the downloaded content.
+
+---
+
+# Summary
+
+| Challenge | Risk | Solution | Result |
+|---|---|---|---|
+| **Challenge 4** | Database exhaustion and slow cold starts | Connection pooling + lazy model loading | Improved reliability and scalability |
+| **Challenge 5** | Silent regressions and lack of automated testing | Pytest + GitHub Actions CI | Automated quality gate |
+| **Challenge 6** | OOM risk and undocumented operations | Ingestion guardrails + operational runbook | Safer ingestion and standardized operations |
+
+---
+
+# Overall Impact
+
+These changes improve the platform across three critical areas:
+
+### 1. Reliability & Scalability
+
+Database connections are efficiently reused, while expensive ML models are loaded only when required.
+
+### 2. Quality Assurance
+
+Automated tests and CI detect regressions before code reaches production.
+
+### 3. Operational Governance
+
+Ingestion limits and standardized runbooks establish safe, repeatable operating procedures.
+
+---
+
+## Final Architecture Improvements
+
+```text
+                    Enterprise RAG Platform
+                             │
+          ┌──────────────────┼──────────────────┐
+          │                  │                  │
+          ▼                  ▼                  ▼
+   Reliability          Quality Assurance   Operations
+          │                  │                  │
+          ▼                  ▼                  ▼
+ Connection Pooling     Pytest Tests      10 MB Limit
+          │                  │                  │
+          ▼                  ▼                  ▼
+ Lazy Model Loading     GitHub Actions     HTTP Streaming
+                             CI                  │
+                                                ▼
+                                         MIME Validation
+                                                │
+                                                ▼
+                                           RUNBOOK.md
+```
